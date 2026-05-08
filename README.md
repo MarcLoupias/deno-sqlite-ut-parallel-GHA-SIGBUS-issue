@@ -15,6 +15,24 @@ shells), even when the same tests pass without `--parallel`.
 This repository contains **no application logic**—only tiny independent tests,
 `deno.json`, and optional CI.
 
+## Reproduction status
+
+The hypothesis has been **reproduced on GitHub Actions** using **`ubuntu-24.04`**
+and the pinned Deno version below: the **parallel** job sometimes dies with a
+**bus error** (shell message **`Bus error (core dumped)`**, **`exit_code=135`** /
+**`SIGBUS`**), while the **sequential** job completes normally.
+
+Example runner output (truncated):
+
+```text
+deno test --parallel ... tests/
+Bus error               (core dumped) deno test --parallel ...
+exit_code=135
+```
+
+That outcome matches the **first bullet** under [Outcome](#outcome). For issue
+reports, attach the failing job log and link this repository.
+
 ## Pinned toolchain (authoritative for this repo)
 
 ```text
@@ -109,8 +127,9 @@ and avoids masking the parallel/FFI hypothesis with sanitizer noise.
 
 `.github/workflows/repro.yml` runs the **parallel** and **sequential** commands
 in **separate jobs** on **`ubuntu-24.04`**, prints **`exit_code=`**, and exits
-with that code (so the job goes red on failure). Fork this repo to observe flaky
-CI behavior without local setup.
+with that code. When the hypothesis triggers, the **parallel** job is expected
+to go **red** (`135`); the **sequential** job stays **green**. Fork this repo to
+re-run CI without local setup.
 
 ## Outcome
 

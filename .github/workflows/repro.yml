@@ -13,7 +13,7 @@ jobs:
       - uses: denoland/setup-deno@v2
         with:
           deno-version: v2.7.13
-      - name: Parallel tests (hypothesis trigger)
+      - name: Parallel tests (hypothesis trigger; may SIGBUS / exit 135)
         run: |
           set +e
           deno test --parallel \
