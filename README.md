@@ -1,31 +1,36 @@
 # deno-sqlite-ut-parallel-GHA-SIGBUS-issue
 
 Minimal reproducer for a suspected **Linux** crash when running
-**`deno test --parallel`** across multiple test files that each dynamically load
-**`@db/sqlite`** (native SQLite via **`@denosaurs/plug`** + FFI).
+**`deno test --parallel`** across multiple test files that load **`@db/sqlite`**
+(native SQLite via **`@denosaurs/plug`** + FFI). Two suites isolate **dynamic**
+vs **static** imports of the same library.
 
 ## Hypothesis
 
 On Linux (including **`ubuntu-24.04`** GitHub Actions runners),
-`deno test --parallel` over several test modules that each
-`import("@db/sqlite")` / open SQLite may occasionally terminate with a hard
-failure such as **exit code `135`** (`128 + 7` → **`SIGBUS`** on typical Linux
-shells), even when the same tests pass without `--parallel`.
+`deno test --parallel` over several test modules that load SQLite may
+occasionally terminate with a hard failure such as **exit code `135`**
+(`128 + 7` → **`SIGBUS`** on typical Linux shells), even when the same tests
+pass without `--parallel`. Use **`tests/dynamic/`**
+(`await import("@db/sqlite")` per test) vs **`tests/static/`** (top-level
+`import "@db/sqlite"`) to see whether the crash correlates with **parallelism
+only** or also with **dynamic import**.
 
 This repository contains **no application logic**—only tiny independent tests,
 `deno.json`, and optional CI.
 
 ## Reproduction status
 
-The hypothesis has been **reproduced on GitHub Actions** using **`ubuntu-24.04`**
-and the pinned Deno version below: the **parallel** job sometimes dies with a
-**bus error** (shell message **`Bus error (core dumped)`**, **`exit_code=135`** /
-**`SIGBUS`**), while the **sequential** job completes normally.
+The hypothesis has been **reproduced on GitHub Actions** using
+**`ubuntu-24.04`** and the pinned Deno version below: the **parallel** job
+sometimes dies with a **bus error** (shell message
+**`Bus error (core dumped)`**, **`exit_code=135`** / **`SIGBUS`**), while the
+**sequential** job completes normally.
 
 Example runner output (truncated):
 
 ```text
-deno test --parallel ... tests/
+deno test --parallel ... tests/dynamic/
 Bus error               (core dumped) deno test --parallel ...
 exit_code=135
 ```
@@ -81,63 +86,86 @@ recommended when documenting minimal repro steps—prefer explicit flags above).
 
 ## Commands
 
-From the repository root.
+From the repository root. Set **`SUITE`** to **`dynamic`** or **`static`**.
 
-**Failing path (hypothesis trigger):**
+**Hypothesis trigger (`--parallel`):**
 
 ```bash
+SUITE=dynamic   # or: static
+
 deno test --parallel \
   --allow-env \
   --allow-read \
   --allow-write \
   --allow-net=github.com,objects.githubusercontent.com,release-assets.githubusercontent.com \
   --allow-ffi \
-  tests/
+  "tests/${SUITE}/"
 ```
 
-**Control path (same flags, no parallelism):**
+**Control (same flags, no parallelism):**
 
 ```bash
+SUITE=dynamic   # or: static
+
 deno test \
   --allow-env \
   --allow-read \
   --allow-write \
   --allow-net=github.com,objects.githubusercontent.com,release-assets.githubusercontent.com \
   --allow-ffi \
-  tests/
+  "tests/${SUITE}/"
 ```
 
 **Shortcut (same behavior, broader permissions):**
 
 ```bash
-deno test --parallel -A tests/
-deno test -A tests/
+SUITE=dynamic   # or: static
+
+deno test --parallel -A "tests/${SUITE}/"
+deno test -A "tests/${SUITE}/"
 ```
 
 ### Test layout
 
-Tests live under `tests/` and use the `*_test.ts` naming convention so
-`deno test tests/` discovers every file. Each file dynamically imports
-`@db/sqlite`, opens `:memory:`, runs a trivial statement, and closes. Each test
-sets **`sanitizeResources: false`** so Deno’s resource sanitizer does not fail
-on the permanently loaded native library handle—this matches realistic FFI usage
-and avoids masking the parallel/FFI hypothesis with sanitizer noise.
+| Directory            | Import style                                            |
+| -------------------- | ------------------------------------------------------- |
+| **`tests/dynamic/`** | `await import("@db/sqlite")` inside each test (5 files) |
+| **`tests/static/`**  | Top-level `import … from "@db/sqlite"` (5 files)        |
+
+Each suite mirrors the same five trivial patterns (`SELECT 1`, `:memory:`,
+close). Files use the `*_test.ts` naming convention. Each test sets
+**`sanitizeResources: false`** so Deno’s resource sanitizer does not fail on the
+native library handle.
+
+### Interpreting dynamic vs static results
+
+| Dynamic parallel | Static parallel | Suggested reading                                                                 |
+| ---------------- | --------------- | --------------------------------------------------------------------------------- |
+| Crashes (`135`)  | Crashes         | Failure likely tied to **`--parallel` + FFI / SQLite**, not dynamic import alone. |
+| Crashes          | OK              | Worth probing **dynamic import** timing vs worker isolation.                      |
+| OK               | Crashes         | Unusual; capture logs and versions.                                               |
+| OK               | OK              | Hypothesis not reproduced for this run matrix.                                    |
+
+Sequential runs for both suites should stay green when the runner is healthy.
 
 ## Optional CI
 
-`.github/workflows/repro.yml` runs the **parallel** and **sequential** commands
-in **separate jobs** on **`ubuntu-24.04`**, prints **`exit_code=`**, and exits
-with that code. When the hypothesis triggers, the **parallel** job is expected
-to go **red** (`135`); the **sequential** job stays **green**. Fork this repo to
-re-run CI without local setup.
+`.github/workflows/repro.yml` runs a **`suite` × `mode`** matrix on
+**`ubuntu-24.04`** (**`dynamic` / `static`** × **`parallel` / `sequential`** —
+four jobs). Each job prints **`suite=… mode=… exit_code=…`** and exits with that
+code. **`fail-fast`** is **off** so one combination failing does not cancel the
+others. When the bug fires, expect **`parallel`** rows to go **red** (`135`)
+while **`sequential`** stays **green**. Fork this repo to compare suites in CI
+without local setup.
 
 ## Outcome
 
 - **If parallel crashes with `135` (or similar) and non-parallel succeeds
-  repeatedly:** attach CI / local logs and link this repository when opening an
-  issue on **`denoland/deno`** (test runner + FFI interaction) or
-  **`sqlite-js/sqlite` / `@db/sqlite`** / **`@denosaurs/plug`**—whichever layer
-  the evidence points to.
+  repeatedly:** attach CI / local logs (including **`suite=dynamic` vs
+  `suite=static`** matrix rows if using this workflow) and link this repository
+  when opening an issue on **`denoland/deno`** (test runner + FFI interaction)
+  or **`sqlite-js/sqlite` / `@db/sqlite`** / **`@denosaurs/plug`**—whichever
+  layer the evidence points to.
 - **If both modes pass across many runs:** the hypothesis is **not reproduced**
   here; record **run count**, **Deno version**, and **OS / runner image** in
   your upstream report.

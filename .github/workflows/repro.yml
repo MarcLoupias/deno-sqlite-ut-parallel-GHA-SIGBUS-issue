@@ -6,44 +6,39 @@ on:
   workflow_dispatch:
 
 jobs:
-  parallel:
+  repro:
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [dynamic, static]
+        mode: [parallel, sequential]
     steps:
       - uses: actions/checkout@v4
       - uses: denoland/setup-deno@v2
         with:
           deno-version: v2.7.13
-      - name: Parallel tests (hypothesis trigger; may SIGBUS / exit 135)
+      - name: "${{ matrix.suite }} import / ${{ matrix.mode }} (parallel may SIGBUS)"
         run: |
           set +e
-          deno test --parallel \
-            --allow-env \
-            --allow-read \
-            --allow-write \
-            --allow-net=github.com,objects.githubusercontent.com,release-assets.githubusercontent.com \
-            --allow-ffi \
-            tests/
+          TARGET="tests/${{ matrix.suite }}/"
+          if [ "${{ matrix.mode }}" = "parallel" ]; then
+            deno test --parallel \
+              --allow-env \
+              --allow-read \
+              --allow-write \
+              --allow-net=github.com,objects.githubusercontent.com,release-assets.githubusercontent.com \
+              --allow-ffi \
+              "$TARGET"
+          else
+            deno test \
+              --allow-env \
+              --allow-read \
+              --allow-write \
+              --allow-net=github.com,objects.githubusercontent.com,release-assets.githubusercontent.com \
+              --allow-ffi \
+              "$TARGET"
+          fi
           ec=$?
-          echo "exit_code=$ec"
-          exit "$ec"
-
-  sequential:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-      - uses: denoland/setup-deno@v2
-        with:
-          deno-version: v2.7.13
-      - name: Sequential tests (control)
-        run: |
-          set +e
-          deno test \
-            --allow-env \
-            --allow-read \
-            --allow-write \
-            --allow-net=github.com,objects.githubusercontent.com,release-assets.githubusercontent.com \
-            --allow-ffi \
-            tests/
-          ec=$?
-          echo "exit_code=$ec"
+          echo "suite=${{ matrix.suite }} mode=${{ matrix.mode }} exit_code=$ec"
           exit "$ec"
