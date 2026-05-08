@@ -18,6 +18,16 @@ jobs:
       - uses: denoland/setup-deno@v2
         with:
           deno-version: v2.7.13
+      - name: Warm plug cache (parallel only; avoids concurrent plug download races)
+        if: ${{ matrix.mode == 'parallel' }}
+        run: |
+          deno run \
+            --allow-env \
+            --allow-read \
+            --allow-write \
+            --allow-net=github.com,objects.githubusercontent.com,release-assets.githubusercontent.com \
+            --allow-ffi \
+            scripts/warm_plug_cache.ts
       - name: "${{ matrix.suite }} import / ${{ matrix.mode }} (parallel may SIGBUS)"
         run: |
           set +e

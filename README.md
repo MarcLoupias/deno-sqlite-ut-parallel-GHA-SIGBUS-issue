@@ -55,6 +55,12 @@ line).
 - **Exit `135`:** On common Linux setups, `$? == 135` often means the process
   died from **`SIGBUS`** (`7`). Treat it as a native crash signal, not a normal
   assertion failure.
+- **Cold plug cache + `--parallel`:** Several workers can start downloading the
+  same `@denosaurs/plug` artifact into the same cache path at once. That can
+  leave a truncated shared library and errors such as **`file too short`**,
+  **`Could not open library`**, or **`Failed to load SQLite3 Dynamic Library`**
+  (often **`exit_code=1`**, not `135`). Warm the cache in **one** process before
+  parallel tests—see [Plug cache warmup](#plug-cache-warmup).
 
 ## Narrow permission set (cold download + FFI)
 
@@ -89,6 +95,11 @@ recommended when documenting minimal repro steps—prefer explicit flags above).
 From the repository root. Set **`SUITE`** to **`dynamic`** or **`static`**.
 
 **Hypothesis trigger (`--parallel`):**
+
+On a **cold** `@denosaurs/plug` cache, run
+[Plug cache warmup](#plug-cache-warmup) once before parallel tests so workers do
+not race on the same download (symptoms: **`file too short`**,
+**`exit_code=1`**).
 
 ```bash
 SUITE=dynamic   # or: static
@@ -146,17 +157,41 @@ native library handle.
 | OK               | Crashes         | Unusual; capture logs and versions.                                               |
 | OK               | OK              | Hypothesis not reproduced for this run matrix.                                    |
 
+If **`parallel`** fails with **`exit_code=1`**, **`file too short`**, or
+**`Failed to load SQLite3 Dynamic Library`** right after multiple “Downloading …
+libsqlite3.so” lines, treat that as **plug download / cache contention** until
+warmup is applied—not the **`SIGBUS`** hypothesis.
+
 Sequential runs for both suites should stay green when the runner is healthy.
+
+## Plug cache warmup
+
+Use **`scripts/warm_plug_cache.ts`** so a single process downloads and loads the
+native library before **`deno test --parallel`** fans out workers:
+
+```bash
+deno run \
+  --allow-env \
+  --allow-read \
+  --allow-write \
+  --allow-net=github.com,objects.githubusercontent.com,release-assets.githubusercontent.com \
+  --allow-ffi \
+  scripts/warm_plug_cache.ts
+```
+
+GitHub Actions runs this step **only for `mode=parallel`** matrix jobs.
 
 ## Optional CI
 
 `.github/workflows/repro.yml` runs a **`suite` × `mode`** matrix on
 **`ubuntu-24.04`** (**`dynamic` / `static`** × **`parallel` / `sequential`** —
-four jobs). Each job prints **`suite=… mode=… exit_code=…`** and exits with that
-code. **`fail-fast`** is **off** so one combination failing does not cancel the
-others. When the bug fires, expect **`parallel`** rows to go **red** (`135`)
-while **`sequential`** stays **green**. Fork this repo to compare suites in CI
-without local setup.
+four jobs). **`mode=parallel`** jobs first run **`scripts/warm_plug_cache.ts`**
+with the same permission flags so plug downloads are not concurrent. Each job
+prints **`suite=… mode=… exit_code=…`** and exits with that code.
+**`fail-fast`** is **off** so one combination failing does not cancel the
+others. When the SIGBUS hypothesis fires, expect **`parallel`** rows to go
+**red** (`135`) while **`sequential`** stays **green**. Fork this repo to
+compare suites in CI without local setup.
 
 ## Outcome
 
