@@ -1,0 +1,49 @@
+name: repro
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  parallel:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.7.13
+      - name: Parallel tests (hypothesis trigger)
+        run: |
+          set +e
+          deno test --parallel \
+            --allow-env \
+            --allow-read \
+            --allow-write \
+            --allow-net=github.com,objects.githubusercontent.com,release-assets.githubusercontent.com \
+            --allow-ffi \
+            tests/
+          ec=$?
+          echo "exit_code=$ec"
+          exit "$ec"
+
+  sequential:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.7.13
+      - name: Sequential tests (control)
+        run: |
+          set +e
+          deno test \
+            --allow-env \
+            --allow-read \
+            --allow-write \
+            --allow-net=github.com,objects.githubusercontent.com,release-assets.githubusercontent.com \
+            --allow-ffi \
+            tests/
+          ec=$?
+          echo "exit_code=$ec"
+          exit "$ec"
