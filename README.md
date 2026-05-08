@@ -1,42 +1,49 @@
 # deno-sqlite-ut-parallel-GHA-SIGBUS-issue
 
-Minimal reproducer for a suspected **Linux** crash when running
-**`deno test --parallel`** across multiple test files that load **`@db/sqlite`**
-(native SQLite via **`@denosaurs/plug`** + FFI). Two suites isolate **dynamic**
-vs **static** imports of the same library.
+Minimal harness used to check whether **`deno test --parallel`** across multiple
+files loading **`@db/sqlite`** (FFI via **`@denosaurs/plug`**) could trigger a
+**Linux `SIGBUS`** (**`exit_code=135`**). It also splits **dynamic** vs
+**static** imports (**`tests/dynamic/`** vs **`tests/static/`**).
 
-## Hypothesis
-
-On Linux (including **`ubuntu-24.04`** GitHub Actions runners),
-`deno test --parallel` over several test modules that load SQLite may
-occasionally terminate with a hard failure such as **exit code `135`**
-(`128 + 7` → **`SIGBUS`** on typical Linux shells), even when the same tests
-pass without `--parallel`. Use **`tests/dynamic/`**
-(`await import("@db/sqlite")` per test) vs **`tests/static/`** (top-level
-`import "@db/sqlite"`) to see whether the crash correlates with **parallelism
-only** or also with **dynamic import**.
+**Conclusion from this repo:** A reproducible **`SIGBUS`** did **not** show up
+once CI exercised **`dynamic`/`static`** suites and
+**[plug cache warmup](#plug-cache-warmup)** (avoiding concurrent downloads).
+Failures that looked like “parallel SQLite” were explained by
+**`Failed to load SQLite3 Dynamic Library` / `file too short`**
+(**`exit_code=1`**)—concurrent writes to the plug cache—not by bus errors.
 
 This repository contains **no application logic**—only tiny independent tests,
 `deno.json`, and optional CI.
 
+## Hypothesis (investigated)
+
+Linux (**`ubuntu-24.04`**) **`deno test --parallel`** over several modules that
+load SQLite might terminate with **`exit_code=135`** (**`SIGBUS`**) while the
+same tests pass sequentially. **Result here:** not reproduced under the commands
+and workflow below after warmup.
+
+Use **`tests/dynamic/`** (`await import("@db/sqlite")`) vs **`tests/static/`**
+(top-level import) to compare import style once **plug races are ruled out**.
+
 ## Reproduction status
 
-The hypothesis has been **reproduced on GitHub Actions** using
-**`ubuntu-24.04`** and the pinned Deno version below: the **parallel** job
-sometimes dies with a **bus error** (shell message
-**`Bus error (core dumped)`**, **`exit_code=135`** / **`SIGBUS`**), while the
-**sequential** job completes normally.
+**`SIGBUS` / `135`:** **Not reproduced** in this project’s final CI setup
+(matrix **`dynamic`/`static`** × **`parallel`/`sequential`**, plus warmup before
+parallel). Treat prior anecdotal **`Bus error`** logs as **unconfirmed** against
+this harness unless they recur with warmup applied.
 
-Example runner output (truncated):
+**Plug cache race (`exit_code=1`):** **Reproduced** without warmup—parallel
+workers downloading the same **`libsqlite3.so`** → **`file too short`**. Fixed
+by **[Plug cache warmup](#plug-cache-warmup)**.
+
+Example of the **plug** failure class (not SIGBUS):
 
 ```text
-deno test --parallel ... tests/dynamic/
-Bus error               (core dumped) deno test --parallel ...
-exit_code=135
+Downloading … libsqlite3.so (several times)
+Failed to load SQLite3 Dynamic Library
+… file too short
+exit_code=1
 ```
-
-That outcome matches the **first bullet** under [Outcome](#outcome). For issue
-reports, attach the failing job log and link this repository.
 
 ## Pinned toolchain (authoritative for this repo)
 
@@ -99,7 +106,8 @@ From the repository root. Set **`SUITE`** to **`dynamic`** or **`static`**.
 On a **cold** `@denosaurs/plug` cache, run
 [Plug cache warmup](#plug-cache-warmup) once before parallel tests so workers do
 not race on the same download (symptoms: **`file too short`**,
-**`exit_code=1`**).
+**`exit_code=1`**). That failure mode is **orthogonal** to the original SIGBUS
+question; warmup keeps CI meaningful.
 
 ```bash
 SUITE=dynamic   # or: static
@@ -150,12 +158,16 @@ native library handle.
 
 ### Interpreting dynamic vs static results
 
+**This repository:** after warmup, all four combinations were **OK**—no
+**`SIGBUS`** observed. The table below is only for future forks if behavior
+differs.
+
 | Dynamic parallel | Static parallel | Suggested reading                                                                 |
 | ---------------- | --------------- | --------------------------------------------------------------------------------- |
 | Crashes (`135`)  | Crashes         | Failure likely tied to **`--parallel` + FFI / SQLite**, not dynamic import alone. |
 | Crashes          | OK              | Worth probing **dynamic import** timing vs worker isolation.                      |
 | OK               | Crashes         | Unusual; capture logs and versions.                                               |
-| OK               | OK              | Hypothesis not reproduced for this run matrix.                                    |
+| OK               | OK              | No `SIGBUS` in that matrix run (matches **this** project after warmup).           |
 
 If **`parallel`** fails with **`exit_code=1`**, **`file too short`**, or
 **`Failed to load SQLite3 Dynamic Library`** right after multiple “Downloading …
@@ -189,21 +201,17 @@ four jobs). **`mode=parallel`** jobs first run **`scripts/warm_plug_cache.ts`**
 with the same permission flags so plug downloads are not concurrent. Each job
 prints **`suite=… mode=… exit_code=…`** and exits with that code.
 **`fail-fast`** is **off** so one combination failing does not cancel the
-others. When the SIGBUS hypothesis fires, expect **`parallel`** rows to go
-**red** (`135`) while **`sequential`** stays **green**. Fork this repo to
-compare suites in CI without local setup.
+others. Fork this repo to re-run the comparison locally or in CI.
 
 ## Outcome
 
-- **If parallel crashes with `135` (or similar) and non-parallel succeeds
-  repeatedly:** attach CI / local logs (including **`suite=dynamic` vs
-  `suite=static`** matrix rows if using this workflow) and link this repository
-  when opening an issue on **`denoland/deno`** (test runner + FFI interaction)
-  or **`sqlite-js/sqlite` / `@db/sqlite`** / **`@denosaurs/plug`**—whichever
-  layer the evidence points to.
-- **If both modes pass across many runs:** the hypothesis is **not reproduced**
-  here; record **run count**, **Deno version**, and **OS / runner image** in
-  your upstream report.
+- **As run here:** parallel + **`@db/sqlite`** did **not** produce a stable
+  **`SIGBUS`** (**`135`**) signal; the concrete parallel-related bug was the
+  **plug download race** (**`exit_code=1`**), addressed by warmup.
+- **If you still see `135` / `Bus error` with warmup and a clean plug cache:**
+  capture **`suite`**, **`mode`**, Deno/OS versions, and logs—then open an issue
+  on the layer the stack implicates (**`denoland/deno`**, **`@db/sqlite`**,
+  **`@denosaurs/plug`**) and link a minimal repo.
 
 ## License
 
